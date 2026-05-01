@@ -8,6 +8,7 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.asLiveData
 import com.octo4a.utils.*
+import com.octo4a.utils.preferences.MainPreferences
 import com.octo4a.viewmodel.BootstrapItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -50,6 +51,7 @@ interface BootstrapRepository {
 class BootstrapRepositoryImpl(
     private val logger: LoggerRepository,
     private val githubRepository: GithubRepository,
+    private val mainPreferences: MainPreferences,
     val context: Context
 ) : BootstrapRepository {
     companion object {
@@ -230,39 +232,96 @@ class BootstrapRepositoryImpl(
         }
     }
 
+    private fun escapeShellArg(arg: String): String {
+        return "'" + arg.replace("'", "'\\''") + "'"
+    }
+
+    private fun isSuAvailable(): Boolean {
+        return try {
+            Runtime.getRuntime().exec("su -c true").waitFor() == 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     override fun runCommand(
         command: String,
         prooted: Boolean,
         root: Boolean,
         bash: Boolean
     ): Process {
-        logger.log { ">$command" }
+        val useRootBootstrap = mainPreferences.useRootBootstrap
+        val isSuInvoked = useRootBootstrap && prooted
+
+        logger.log {
+            "runCommand: command=[$command], prooted=$prooted, root=$root, bash=$bash, useRootBootstrap=$useRootBootstrap"
+        }
+
         val FILES = "/data/data/com.octo4a/files"
+        val BOOTSTRAP_DIR = "$FILES/bootstrap"
         val directory = File(filesPath)
         if (!directory.exists()) {
             directory.mkdirs()
         }
+
+        val home = BOOTSTRAP_DIR
+        val pwd = BOOTSTRAP_DIR
+        val lang = "en_US.UTF-8"
+        val extraBind = "-b ${filesPath}:/mnt/external -b /data/data/com.octo4a/files/serialpipe:/dev/ttyOcto4a"
+        val path = "/sbin:/system/sbin:/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
+
         val pb = ProcessBuilder()
         pb.redirectErrorStream(true)
-        pb.environment()["HOME"] = "$FILES/bootstrap"
-        pb.environment()["LANG"] = "'en_US.UTF-8'"
-        pb.environment()["PWD"] = "$FILES/bootstrap"
-        logger.log(this) {filesPath}
-        pb.environment()["EXTRA_BIND"] =
-            "-b ${filesPath}:/mnt/external -b /data/data/com.octo4a/files/serialpipe:/dev/ttyOcto4a"
-        pb.environment()["PATH"] =
-            "/sbin:/system/sbin:/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
-        pb.directory(File("$FILES/bootstrap"))
-        var user = "root"
-        if (!root) user = "octoprint"
-        if (prooted) {
-            // run inside proot
+
+        if (isSuInvoked) {
+            if (!isSuAvailable()) {
+                val errorMsg = "Root bootstrap mode enabled but 'su' is unavailable or failed check."
+                logger.log(this) { errorMsg }
+                throw RuntimeException(errorMsg)
+            }
+
+            var user = "root"
+            if (!root) user = "octoprint"
             val shell = if (bash) "/bin/bash" else "/bin/sh"
-            pb.command("sh", "entrypoint.sh", user, shell, "-c", command)
+
+            // Construct the inner command that would have been run via sh entrypoint.sh ...
+            // sh entrypoint.sh <user> <shell> -c <command>
+            val entrypointCmd = "sh entrypoint.sh ${escapeShellArg(user)} ${escapeShellArg(shell)} -c ${escapeShellArg(command)}"
+
+            // Wrap it with cd and env vars for su -c
+            val suCommand = "cd ${escapeShellArg(BOOTSTRAP_DIR)} && " +
+                    "export HOME=${escapeShellArg(home)} && " +
+                    "export PWD=${escapeShellArg(pwd)} && " +
+                    "export LANG=${escapeShellArg(lang)} && " +
+                    "export EXTRA_BIND=${escapeShellArg(extraBind)} && " +
+                    "export PATH=${escapeShellArg(path)} && " +
+                    entrypointCmd
+
+            logger.log(this) { "Invoking su -c with: $suCommand" }
+            pb.command("su", "-c", suCommand)
         } else {
-            pb.command("sh", "-c", command)
+            pb.environment()["HOME"] = home
+            pb.environment()["LANG"] = lang
+            pb.environment()["PWD"] = pwd
+            pb.environment()["EXTRA_BIND"] = extraBind
+            pb.environment()["PATH"] = path
+            pb.directory(File(BOOTSTRAP_DIR))
+
+            var user = "root"
+            if (!root) user = "octoprint"
+
+            if (prooted) {
+                // run inside proot
+                val shell = if (bash) "/bin/bash" else "/bin/sh"
+                pb.command("sh", "entrypoint.sh", user, shell, "-c", command)
+            } else {
+                pb.command("sh", "-c", command)
+            }
         }
-        return pb.start()
+
+        val process = pb.start()
+        // Note: exit code logging will happen when waitAndPrintOutput is called on this process
+        return process
     }
 
     override fun ensureHomeDirectory() {

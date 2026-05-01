@@ -37,7 +37,7 @@ val appModule = module {
     factory { MainPreferences(androidContext()) }
     factory<GithubRepository> { GithubRepositoryImpl(get()) }
 
-    single<BootstrapRepository> { BootstrapRepositoryImpl(get(), get(), androidContext()) }
+    single<BootstrapRepository> { BootstrapRepositoryImpl(get(), get(), get(), androidContext()) }
     single<FIFOEventRepository> { FIFOEventRepositoryImpl(get()) }
     single<VirtualSerialDriver> { VirtualSerialDriver(androidContext(), get(), get(), get()) }
     single<ExtensionsRepository> { ExtensionsRepositoryImpl(androidContext(), get(), get(), get()) }

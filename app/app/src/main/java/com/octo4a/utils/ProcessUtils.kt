@@ -23,6 +23,7 @@ fun Process.waitAndPrintOutput(
 
 
     val exitCode = waitFor()
+    logger.log(this, type) { "Process exited with code: $exitCode" }
     if (exitCode != 0) {
         val uselessWarnings = arrayListOf(
             "proot warning: can't sanitize binding \"/data/data/com.octo4a/files/serialpipe\": No such file or directory",

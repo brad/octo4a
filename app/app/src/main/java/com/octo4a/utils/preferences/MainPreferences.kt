@@ -26,4 +26,5 @@ class MainPreferences(context: Context) : Preferences(context, true) {
     var updateDismissed by stringPref()
     var startOnBoot by booleanPref(defaultValue = false)
     var warnDisableBatteryOptimization by booleanPref(defaultValue = true)
+    var useRootBootstrap by booleanPref(defaultValue = false)
 }
